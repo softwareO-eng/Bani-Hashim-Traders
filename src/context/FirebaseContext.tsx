@@ -61,6 +61,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const code = err?.code || '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Sign-in popup was blocked by your browser. Please allow popups and try again.');
       } else {
