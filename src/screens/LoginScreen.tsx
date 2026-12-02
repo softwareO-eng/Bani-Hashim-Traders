@@ -1,48 +1,21 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { storage } from '../services/storage';
-import { User, UserRole } from '../types';
-import { Store, Globe, Lock, Phone, ArrowRight, ShieldCheck } from 'lucide-react';
+import { useFirebaseAuth } from '../context/FirebaseContext';
+import { Store, Globe, ShieldCheck, Loader2, Lock } from 'lucide-react';
 
-interface LoginScreenProps {
-  onLoginSuccess: (user: User) => void;
-}
-
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
+export const LoginScreen: React.FC = () => {
   const { t, isRTL, language, toggleLanguage } = useLanguage();
-  const [phone, setPhone] = useState('03001234567');
-  const [pin, setPin] = useState('1234');
-  const [error, setError] = useState<string | null>(null);
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    const user = storage.loginWithPhonePin(phone, pin);
-    if (user) {
-      onLoginSuccess(user);
-    } else {
-      setError(t('login.error_invalid'));
-    }
-  };
-
-  const handleQuickDemoLogin = (demoPhone: string, demoPin: string) => {
-    setPhone(demoPhone);
-    setPin(demoPin);
-    const user = storage.loginWithPhonePin(demoPhone, demoPin);
-    if (user) {
-      onLoginSuccess(user);
-    }
-  };
+  const { signInWithGoogle, isSigningIn, authError, clearAuthError } = useFirebaseAuth();
 
   return (
     <div className="min-h-screen bg-slate-900 flex flex-col justify-center items-center p-4 relative overflow-hidden select-none">
-      
-      {/* Background glowing effects */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+      {/* Subtle ambient glow */}
+      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
-      {/* Language Switcher in corner */}
+      {/* Language Switcher */}
       <div className="absolute top-4 right-4 z-10">
         <button
+          type="button"
           onClick={toggleLanguage}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold border border-slate-700 backdrop-blur-md transition-all active:scale-95"
         >
@@ -52,109 +25,86 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       </div>
 
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-6 sm:p-8 relative z-10 border border-slate-100">
-        
         {/* Brand Header */}
         <div className="text-center mb-6">
           <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white mx-auto shadow-md mb-3">
             <Store className="w-7 h-7" />
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            {t('login.title')}
+            {t('app.name')}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {isRTL ? 'موبائل اسیسریز شاپ مینیجر • پاکستان' : 'Mobile Accessories Shop Management System'}
           </p>
         </div>
 
-        {error && (
-          <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-in fade-in text-center">
-            {error}
+        {authError && (
+          <div
+            onClick={clearAuthError}
+            className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium text-center cursor-pointer"
+          >
+            {authError}
           </div>
         )}
 
-        {/* Login Form */}
-        <form onSubmit={handleLogin} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              {t('login.phone_label')}
-            </label>
-            <div className="relative">
-              <Phone className={`w-4 h-4 absolute top-3 text-slate-400 ${isRTL ? 'right-3' : 'left-3'}`} />
-              <input
-                type="text"
-                required
-                value={phone}
-                onChange={e => setPhone(e.target.value)}
-                placeholder={t('login.phone_placeholder')}
-                className={`w-full py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden ${
-                  isRTL ? 'pr-9 pl-3 text-end' : 'pl-9 pr-3'
-                }`}
-              />
-            </div>
+        {/* Private Shop Account Info */}
+        <div className="mb-5 p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
+          <div className="flex items-center gap-2 text-emerald-900 font-bold text-xs">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              {isRTL
+                ? 'آپ کی دکان کا محفوظ اور ذاتی اکاؤنٹ'
+                : 'Private & Secured Shop Account'}
+            </span>
           </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              {t('login.pin_label')}
-            </label>
-            <div className="relative">
-              <Lock className={`w-4 h-4 absolute top-3 text-slate-400 ${isRTL ? 'right-3' : 'left-3'}`} />
-              <input
-                type="password"
-                maxLength={4}
-                required
-                value={pin}
-                onChange={e => setPin(e.target.value)}
-                placeholder={t('login.pin_placeholder')}
-                className={`w-full py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono tracking-widest focus:ring-2 focus:ring-emerald-500 focus:outline-hidden ${
-                  isRTL ? 'pr-9 pl-3 text-end' : 'pl-9 pr-3'
-                }`}
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all active:scale-98 flex items-center justify-center gap-2"
-          >
-            <span>{t('login.btn_login')}</span>
-            <ArrowRight className={`w-4 h-4 ${isRTL ? 'rotate-180' : ''}`} />
-          </button>
-        </form>
-
-        {/* Quick Demo Role Logins */}
-        <div className="mt-6 pt-5 border-t border-slate-200">
-          <p className="text-[11px] font-semibold text-slate-500 text-center mb-2.5">
-            {t('login.quick_demo')} (1-Click Test)
+          <p className="text-[11px] text-emerald-800 leading-relaxed">
+            {isRTL
+              ? 'اپنے گوگل اکاؤنٹ سے سائن ان کریں۔ آپ کا اسٹاک، انوائسز، گاہک اور ادھار کھاتہ صرف آپ کے اکاؤنٹ میں محفوظ رہے گا۔'
+              : 'Sign in with your Google account to access your private shop inventory, invoices, customer Udhaar ledger, and reports across devices.'}
           </p>
-
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              onClick={() => handleQuickDemoLogin('03001234567', '1234')}
-              className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-center transition-colors"
-            >
-              <div className="font-bold text-amber-900 text-xs">{t('roles.owner')}</div>
-              <div className="text-[10px] text-amber-700 font-mono">PIN: 1234</div>
-            </button>
-
-            <button
-              onClick={() => handleQuickDemoLogin('03129876543', '2222')}
-              className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-center transition-colors"
-            >
-              <div className="font-bold text-emerald-900 text-xs">{t('roles.cashier')}</div>
-              <div className="text-[10px] text-emerald-700 font-mono">PIN: 2222</div>
-            </button>
-
-            <button
-              onClick={() => handleQuickDemoLogin('03335554444', '3333')}
-              className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-center transition-colors"
-            >
-              <div className="font-bold text-blue-900 text-xs">{t('roles.stock_keeper')}</div>
-              <div className="text-[10px] text-blue-700 font-mono">PIN: 3333</div>
-            </button>
-          </div>
         </div>
 
+        {/* Google Sign-In Button */}
+        <button
+          type="button"
+          disabled={isSigningIn}
+          onClick={signInWithGoogle}
+          className="w-full py-3.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all active:scale-98 flex items-center justify-center gap-3"
+        >
+          {isSigningIn ? (
+            <>
+              <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+              <span>{isRTL ? 'سائن ان ہو رہا ہے...' : 'Signing in...'}</span>
+            </>
+          ) : (
+            <>
+              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.22 1.16-3.24 0-5.98-2.19-6.96-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.04 14.02A7.19 7.19 0 0 1 4.66 12c0-.7.13-1.38.38-2.02V6.84H1.03A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.03 5.16l4.01-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.84l4.01 3.14c.98-2.94 3.72-5.23 6.96-5.23Z"
+                />
+              </svg>
+              <span>{isRTL ? 'گوگل کے ساتھ سائن ان کریں' : 'Continue with Google'}</span>
+            </>
+          )}
+        </button>
+
+        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+          <Lock className="w-3.5 h-3.5" />
+          <span>{isRTL ? 'محفوظ کلاؤڈ آتھنٹیکیشن' : 'Protected by Account Authentication'}</span>
+        </div>
       </div>
 
       <div className="mt-4 text-center text-slate-500 text-xs">

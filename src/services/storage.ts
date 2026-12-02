@@ -2,14 +2,17 @@ import {
   User, Category, Product, ProductVariant, StockMove, Customer, 
   Invoice, InvoiceItem, Payment, PaymentMethod, Supplier, Expense, ShopSettings 
 } from '../types';
-import { db } from './firebase';
+import { db, OperationType, handleFirestoreError, isOfflineFirestoreError } from './firebase';
 import { 
-  collection, doc, setDoc, deleteDoc, getDoc, getDocs, onSnapshot 
+  collection, doc, setDoc, deleteDoc, getDoc, getDocs, onSnapshot, serverTimestamp 
 } from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const STORAGE_KEY = 'pakmobile_pos_db_clean_v2';
-const CURRENT_USER_KEY = 'pakmobile_active_user_v2';
+const LEGACY_STORAGE_KEY = 'pakmobile_pos_db_clean_v2';
+const STORAGE_KEY_PREFIX = 'pakmobile_pos_db_v3_';
+const CURRENT_USER_KEY_PREFIX = 'pakmobile_active_user_v3_';
+const ADMIN_EMAIL = 'maazq12345678@gmail.com';
 
 const memoryFallback: Record<string, string> = {};
 
@@ -119,6 +122,8 @@ export interface AppDatabase {
 class StorageService {
   private db: AppDatabase;
   private currentUser: User;
+  private activeUid: string | null = null;
+  private workspaceReadyPromise: Promise<void> | null = null;
   private localListeners: Set<() => void> = new Set();
 
   public subscribeLocal(listener: () => void): () => void {
@@ -139,73 +144,331 @@ class StorageService {
   }
 
   constructor() {
-    const saved = safeStorageGet(STORAGE_KEY);
+    this.db = this.initFreshDatabase();
+    this.currentUser = { ...INITIAL_USERS[0] };
+  }
+
+  private getStorageKey(): string {
+    return this.activeUid ? `${STORAGE_KEY_PREFIX}${this.activeUid}` : LEGACY_STORAGE_KEY;
+  }
+
+  private getCurrentUserKey(): string {
+    return this.activeUid ? `${CURRENT_USER_KEY_PREFIX}${this.activeUid}` : `${CURRENT_USER_KEY_PREFIX}guest`;
+  }
+
+  private normalizeSettings(s: Partial<ShopSettings>): Partial<ShopSettings> {
+    const out = { ...s };
+    if (out.receipt_footer_en?.includes('Accessories')) {
+      out.receipt_footer_en = 'Thank you for shopping with us!';
+      out.receipt_footer_ur = 'ہمارے ساتھ خریداری کرنے کا شکریہ!';
+    }
+    if (out.shop_name_en === 'Bani Hashim Traders') out.shop_name_en = 'My Mobile Shop';
+    if (out.shop_name_ur === 'بنی ہاشم ٹریڈرز') out.shop_name_ur = 'میری موبائل شاپ';
+    if (out.shop_address_en?.includes('Hafeez Center')) {
+      out.shop_address_en = 'Main Market, City';
+      out.shop_address_ur = 'مین مارکیٹ، شہر';
+    }
+    if (out.invoice_prefix === 'BHT-2026') out.invoice_prefix = 'INV-2026';
+    return out;
+  }
+
+  private stripUndefinedDeep<T>(val: T): T {
+    if (Array.isArray(val)) {
+      return val.map(v => this.stripUndefinedDeep(v)) as unknown as T;
+    }
+    if (val && typeof val === 'object') {
+      const result: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val as Record<string, any>)) {
+        if (v !== undefined) {
+          result[k] = this.stripUndefinedDeep(v);
+        }
+      }
+      return result as T;
+    }
+    return val;
+  }
+
+  private clampStr(v: unknown, max: number): string {
+    return typeof v === 'string' ? v.slice(0, max) : '';
+  }
+
+  private sanitizePayload(collectionName: string, raw: any): Record<string, any> {
+    const data = this.stripUndefinedDeep({ ...raw });
+    const limits: Record<string, Record<string, number>> = {
+      products: {
+        id: 128, name_en: 200, name_ur: 200, category_id: 100, brand: 100,
+        purchase_unit: 100, sell_unit: 100, created_at: 64
+      },
+      variants: {
+        id: 128, product_id: 128, color: 100, sku: 100, barcode: 100
+      },
+      customers: {
+        id: 128, name: 150, phone: 50, cnic: 50, address: 300, created_at: 64
+      },
+      invoices: {
+        id: 128, number: 100, customer_id: 128, customer_name: 150, customer_phone: 50,
+        date: 64, type: 30, payment_method: 30, user_id: 128, user_name: 150,
+        note: 500, cancelled_reason: 500, cancelled_at: 64
+      },
+      payments: {
+        id: 128, invoice_id: 128, customer_id: 128, supplier_id: 128,
+        date: 64, note: 500, user_id: 128
+      },
+      expenses: {
+        id: 128, category: 50, date: 64, note: 500, user_id: 128
+      },
+      stockMoves: {
+        id: 128, variant_id: 128, type: 50, ref_type: 50, ref_id: 128,
+        user_id: 128, user_name: 150, note: 500, created_at: 64
+      },
+      settings: {
+        shop_name_en: 150, shop_name_ur: 150, shop_address_en: 300, shop_address_ur: 300,
+        shop_phone: 50, shop_whatsapp: 50, invoice_prefix: 50, currency_symbol: 20,
+        receipt_footer_en: 300, receipt_footer_ur: 300, custom_terms_en: 500,
+        custom_terms_ur: 500, printer_type: 20, firebase_project_id: 128, firebase_database_id: 128
+      }
+    };
+
+    const colLimits = limits[collectionName] || {};
+    for (const [field, maxLen] of Object.entries(colLimits)) {
+      if (typeof data[field] === 'string') {
+        data[field] = this.clampStr(data[field], maxLen);
+      }
+    }
+    if (collectionName === 'variants' && Array.isArray(data.compatible_models)) {
+      data.compatible_models = data.compatible_models
+        .filter((m: unknown) => typeof m === 'string')
+        .slice(0, 50);
+    }
+    if (collectionName === 'invoices' && Array.isArray(data.items)) {
+      data.items = data.items.slice(0, 200);
+    }
+    return data;
+  }
+
+  public async setAuthenticatedUser(firebaseUser: FirebaseUser): Promise<void> {
+    this.activeUid = firebaseUser.uid;
+
+    // Load user-scoped local cache immediately
+    const saved = safeStorageGet(this.getStorageKey());
     if (saved) {
       try {
         this.db = JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse storage, creating clean state', e);
+      } catch {
         this.db = this.initFreshDatabase();
       }
     } else {
       this.db = this.initFreshDatabase();
-      this.persist();
     }
 
-    if (this.db.settings) {
-      let settingsChanged = false;
-      if (this.db.settings.receipt_footer_en?.includes('Accessories')) {
-        this.db.settings.receipt_footer_en = 'Thank you for shopping with us!';
-        this.db.settings.receipt_footer_ur = 'ہمارے ساتھ خریداری کرنے کا شکریہ!';
-        settingsChanged = true;
-      }
-      if (this.db.settings.shop_name_en === 'Bani Hashim Traders') {
-        this.db.settings.shop_name_en = 'My Mobile Shop';
-        settingsChanged = true;
-      }
-      if (this.db.settings.shop_name_ur === 'بنی ہاشم ٹریڈرز') {
-        this.db.settings.shop_name_ur = 'میری موبائل شاپ';
-        settingsChanged = true;
-      }
-      if (this.db.settings.shop_address_en?.includes('Hafeez Center')) {
-        this.db.settings.shop_address_en = 'Main Market, City';
-        this.db.settings.shop_address_ur = 'مین مارکیٹ، شہر';
-        settingsChanged = true;
-      }
-      if (this.db.settings.invoice_prefix === 'BHT-2026') {
-        this.db.settings.invoice_prefix = 'INV-2026';
-        settingsChanged = true;
-      }
-      if (settingsChanged) {
-        this.persist();
-      }
-    }
+    this.db.settings = {
+      ...INITIAL_SETTINGS,
+      ...this.normalizeSettings(this.db.settings || {})
+    };
 
-    if (this.db.users) {
-      this.db.users = this.db.users.map(u =>
-        u.name && u.name.includes('Muhammad Usman') ? { ...u, name: 'Shop Owner' } : u
-      );
-    }
+    const ownerName = firebaseUser.displayName?.trim() || 'Shop Owner';
+    const ownerEmail = firebaseUser.email || '';
+    const ownerUser: User = {
+      id: firebaseUser.uid,
+      name: ownerName,
+      phone: ownerEmail,
+      role: 'owner',
+      pin_hash: '',
+      language_pref: 'en'
+    };
 
-    const savedUser = safeStorageGet(CURRENT_USER_KEY);
+    this.db.users = [
+      ownerUser,
+      ...INITIAL_USERS.filter(u => u.role !== 'owner')
+    ];
+
+    const savedUser = safeStorageGet(this.getCurrentUserKey());
     if (savedUser) {
       try {
-        const parsed = JSON.parse(savedUser);
-        if (parsed?.name && parsed.name.includes('Muhammad Usman')) {
-          parsed.name = 'Shop Owner';
-          safeStorageSet(CURRENT_USER_KEY, JSON.stringify(parsed));
+        const parsed = JSON.parse(savedUser) as User;
+        if (parsed.role === 'owner') {
+          this.currentUser = ownerUser;
+        } else {
+          this.currentUser = parsed;
         }
-        this.currentUser = parsed;
       } catch {
-        this.currentUser = INITIAL_USERS[0];
+        this.currentUser = ownerUser;
       }
     } else {
-      this.currentUser = INITIAL_USERS[0];
-      safeStorageSet(CURRENT_USER_KEY, JSON.stringify(this.currentUser));
+      this.currentUser = ownerUser;
     }
 
-    // Attempt initial sync with Firestore
-    this.syncFromFirebase();
+    safeStorageSet(this.getCurrentUserKey(), JSON.stringify(this.currentUser));
+    this.persist();
+
+    this.workspaceReadyPromise = this.ensureShopWorkspace(firebaseUser);
+    await this.workspaceReadyPromise;
+    await this.syncFromFirebase();
+  }
+
+  public clearAuthenticatedSession(): void {
+    this.activeUid = null;
+    this.workspaceReadyPromise = null;
+    this.db = this.initFreshDatabase();
+    this.currentUser = { ...INITIAL_USERS[0] };
+    this.notifyLocal();
+  }
+
+  private async ensureShopWorkspace(firebaseUser: FirebaseUser): Promise<void> {
+    if (!db) return;
+    const uid = firebaseUser.uid;
+    const userPath = `users/${uid}`;
+    const shopPath = `shops/${uid}`;
+
+    try {
+      const userRef = doc(db, 'users', uid);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists()) {
+        await setDoc(userRef, {
+          uid,
+          displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
+          email: this.clampStr(firebaseUser.email || '', 200),
+          photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
+          role: 'owner',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await setDoc(
+          userRef,
+          {
+            displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
+            email: this.clampStr(firebaseUser.email || '', 200),
+            photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      }
+    } catch (e) {
+      if (isOfflineFirestoreError(e)) {
+        console.warn('Offline user profile sync deferred:', e);
+      } else {
+        handleFirestoreError(e, OperationType.WRITE, userPath);
+      }
+    }
+
+    try {
+      const shopRef = doc(db, 'shops', uid);
+      const shopSnap = await getDoc(shopRef);
+      if (!shopSnap.exists()) {
+        await setDoc(shopRef, {
+          ownerId: uid,
+          email: this.clampStr(firebaseUser.email || '', 200),
+          shopName: this.clampStr(this.db.settings.shop_name_en || 'My Mobile Shop', 150),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+    } catch (e) {
+      if (isOfflineFirestoreError(e)) {
+        console.warn('Offline shop workspace setup deferred:', e);
+      } else {
+        handleFirestoreError(e, OperationType.WRITE, shopPath);
+      }
+    }
+
+    // Check if settings/config exists; if not, perform one-time migration for admin or seed initial settings
+    const configPath = `shops/${uid}/settings/config`;
+    try {
+      const configRef = doc(db, 'shops', uid, 'settings', 'config');
+      const configSnap = await getDoc(configRef);
+      if (!configSnap.exists()) {
+        const isAdminUser =
+          firebaseUser.email === ADMIN_EMAIL && firebaseUser.emailVerified;
+        if (isAdminUser) {
+          await this.migrateLegacyAdminData(uid);
+        }
+        await setDoc(
+          configRef,
+          this.sanitizePayload('settings', this.db.settings),
+          { merge: true }
+        );
+      }
+    } catch (e) {
+      if (isOfflineFirestoreError(e)) {
+        console.warn('Offline settings initialization deferred:', e);
+      } else {
+        handleFirestoreError(e, OperationType.WRITE, configPath);
+      }
+    }
+  }
+
+  private async migrateLegacyAdminData(uid: string): Promise<void> {
+    if (!db) return;
+
+    const legacyCollections = [
+      'products',
+      'variants',
+      'customers',
+      'invoices',
+      'payments',
+      'expenses',
+      'stockMoves'
+    ] as const;
+
+    let migratedRemote = false;
+
+    for (const colName of legacyCollections) {
+      try {
+        const snap = await getDocs(collection(db, colName));
+        if (!snap.empty) {
+          migratedRemote = true;
+          for (const d of snap.docs) {
+            const rawData = d.data();
+            const safeId = (rawData.id || d.id).toString().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+            const payload = this.sanitizePayload(colName, { ...rawData, id: safeId });
+            await setDoc(doc(db, 'shops', uid, colName, safeId), payload, { merge: true });
+          }
+        }
+      } catch {
+        // Legacy collection might be empty or unavailable; skip gracefully
+      }
+    }
+
+    try {
+      const legacySettingsSnap = await getDoc(doc(db, 'settings', 'config'));
+      if (legacySettingsSnap.exists()) {
+        const normalized = this.normalizeSettings(legacySettingsSnap.data() as Partial<ShopSettings>);
+        this.db.settings = { ...INITIAL_SETTINGS, ...normalized };
+      }
+    } catch {
+      // ignore if not present
+    }
+
+    // Fallback to legacy browser localStorage if remote had nothing
+    if (!migratedRemote) {
+      const legacyLocal = safeStorageGet(LEGACY_STORAGE_KEY);
+      if (legacyLocal) {
+        try {
+          const parsed = JSON.parse(legacyLocal) as Partial<AppDatabase>;
+          if (parsed.settings) {
+            this.db.settings = { ...INITIAL_SETTINGS, ...this.normalizeSettings(parsed.settings) };
+          }
+          for (const colName of legacyCollections) {
+            const list = (parsed as any)[colName];
+            if (Array.isArray(list) && list.length > 0) {
+              (this.db as any)[colName] = list;
+              for (const item of list) {
+                if (item?.id) {
+                  const safeId = String(item.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+                  const payload = this.sanitizePayload(colName, { ...item, id: safeId });
+                  await setDoc(doc(db, 'shops', uid, colName, safeId), payload, { merge: true });
+                }
+              }
+            }
+          }
+          this.persist();
+        } catch {
+          // ignore malformed legacy local storage
+        }
+      }
+    }
   }
 
   // Clean empty initial state (NO demo products, NO demo invoices, NO demo customers)
@@ -221,108 +484,111 @@ class StorageService {
       payments: [],
       suppliers: [],
       expenses: [],
-      settings: INITIAL_SETTINGS
+      settings: { ...INITIAL_SETTINGS }
     };
   }
 
   private persist() {
+    if (!this.activeUid) return;
     try {
-      safeStorageSet(STORAGE_KEY, JSON.stringify(this.db));
+      safeStorageSet(this.getStorageKey(), JSON.stringify(this.db));
     } catch (e) {
       console.error('Storage persist note', e);
     }
   }
 
-  // --- Firebase Background Sync ---
+  // --- Firebase Background Sync (Scoped to /shops/{uid}) ---
   private async syncToFirestore(collectionName: string, id: string, data: any) {
+    if (!db || !this.activeUid) return;
+    if (this.workspaceReadyPromise) {
+      await this.workspaceReadyPromise;
+    }
+    const uid = this.activeUid;
+    const path = `shops/${uid}/${collectionName}/${id}`;
     try {
-      if (!db) return;
-      await setDoc(doc(db, collectionName, id), data, { merge: true });
+      const payload = this.sanitizePayload(collectionName, data);
+      await setDoc(doc(db, 'shops', uid, collectionName, id), payload, { merge: true });
     } catch (e) {
-      console.warn(`Firestore sync note for ${collectionName}/${id}:`, e);
+      if (isOfflineFirestoreError(e)) {
+        console.warn(`Offline sync deferred for ${path}:`, e);
+      } else {
+        handleFirestoreError(e, OperationType.WRITE, path);
+      }
     }
   }
 
   private async deleteFromFirestore(collectionName: string, id: string) {
+    if (!db || !this.activeUid) return;
+    if (this.workspaceReadyPromise) {
+      await this.workspaceReadyPromise;
+    }
+    const uid = this.activeUid;
+    const path = `shops/${uid}/${collectionName}/${id}`;
     try {
-      if (!db) return;
-      await deleteDoc(doc(db, collectionName, id));
+      await deleteDoc(doc(db, 'shops', uid, collectionName, id));
     } catch (e) {
-      console.warn(`Firestore delete note for ${collectionName}/${id}:`, e);
+      if (isOfflineFirestoreError(e)) {
+        console.warn(`Offline delete deferred for ${path}:`, e);
+      } else {
+        handleFirestoreError(e, OperationType.DELETE, path);
+      }
     }
   }
 
   public async syncFromFirebase() {
-    try {
-      if (!db) return;
-      
-      // Sync products - replace local array with exact snapshot from Firestore
-      const pSnap = await getDocs(collection(db, 'products'));
-      const firestoreProducts: Product[] = [];
-      pSnap.forEach(d => firestoreProducts.push(d.data() as Product));
-      this.db.products = firestoreProducts;
+    if (!db || !this.activeUid) return;
+    const uid = this.activeUid;
 
-      // Sync variants
-      const vSnap = await getDocs(collection(db, 'variants'));
-      const firestoreVariants: ProductVariant[] = [];
-      vSnap.forEach(d => firestoreVariants.push(d.data() as ProductVariant));
-      this.db.variants = firestoreVariants;
+    const collectionsToSync = [
+      { name: 'products', key: 'products' as const },
+      { name: 'variants', key: 'variants' as const },
+      { name: 'customers', key: 'customers' as const },
+      { name: 'invoices', key: 'invoices' as const },
+      { name: 'payments', key: 'payments' as const },
+      { name: 'expenses', key: 'expenses' as const },
+      { name: 'stockMoves', key: 'stockMoves' as const }
+    ];
 
-      // Sync customers
-      const cSnap = await getDocs(collection(db, 'customers'));
-      const firestoreCustomers: Customer[] = [];
-      cSnap.forEach(d => firestoreCustomers.push(d.data() as Customer));
-      this.db.customers = firestoreCustomers;
-
-      // Sync invoices
-      const iSnap = await getDocs(collection(db, 'invoices'));
-      const firestoreInvoices: Invoice[] = [];
-      iSnap.forEach(d => firestoreInvoices.push(d.data() as Invoice));
-      this.db.invoices = firestoreInvoices;
-
-      // Sync payments
-      const paySnap = await getDocs(collection(db, 'payments'));
-      const firestorePayments: Payment[] = [];
-      paySnap.forEach(d => firestorePayments.push(d.data() as Payment));
-      this.db.payments = firestorePayments;
-
-      // Sync expenses
-      const expSnap = await getDocs(collection(db, 'expenses'));
-      const firestoreExpenses: Expense[] = [];
-      expSnap.forEach(d => firestoreExpenses.push(d.data() as Expense));
-      this.db.expenses = firestoreExpenses;
-
-      // Sync stockMoves
-      const smSnap = await getDocs(collection(db, 'stockMoves'));
-      const firestoreStockMoves: StockMove[] = [];
-      smSnap.forEach(d => firestoreStockMoves.push(d.data() as StockMove));
-      this.db.stockMoves = firestoreStockMoves;
-
-      // Sync shop settings
-      const settingsSnap = await getDoc(doc(db, 'settings', 'config'));
-      if (settingsSnap.exists()) {
-        const remote = { ...(settingsSnap.data() as Partial<ShopSettings>) };
-        if (remote.shop_name_en === 'Bani Hashim Traders') remote.shop_name_en = 'My Mobile Shop';
-        if (remote.shop_name_ur === 'بنی ہاشم ٹریڈرز') remote.shop_name_ur = 'میری موبائل شاپ';
-        if (remote.shop_address_en?.includes('Hafeez Center')) {
-          remote.shop_address_en = 'Main Market, City';
-          remote.shop_address_ur = 'مین مارکیٹ، شہر';
+    for (const { name, key } of collectionsToSync) {
+      const path = `shops/${uid}/${name}`;
+      try {
+        const snap = await getDocs(collection(db, 'shops', uid, name));
+        const items: any[] = [];
+        snap.forEach(d => items.push(d.data()));
+        (this.db as any)[key] = items;
+      } catch (e) {
+        if (isOfflineFirestoreError(e)) {
+          console.warn(`Offline initial pull for ${path}:`, e);
+          return;
         }
-        if (remote.invoice_prefix === 'BHT-2026') remote.invoice_prefix = 'INV-2026';
+        handleFirestoreError(e, OperationType.LIST, path);
+      }
+    }
+
+    const settingsPath = `shops/${uid}/settings/config`;
+    try {
+      const settingsSnap = await getDoc(doc(db, 'shops', uid, 'settings', 'config'));
+      if (settingsSnap.exists()) {
+        const remote = this.normalizeSettings(settingsSnap.data() as Partial<ShopSettings>);
         this.db.settings = { ...this.db.settings, ...remote };
       }
-
-      this.persist();
-      this.notifyLocal();
     } catch (e) {
-      console.warn('Firebase initial pull note (using offline local database):', e);
+      if (isOfflineFirestoreError(e)) {
+        console.warn(`Offline settings pull for ${settingsPath}:`, e);
+      } else {
+        handleFirestoreError(e, OperationType.GET, settingsPath);
+      }
     }
+
+    this.persist();
+    this.notifyLocal();
   }
 
-  // Real-time bidirectional listener setup for instantly syncing all connected devices
+  // Real-time bidirectional listener setup for instantly syncing all connected devices of this shop
   public subscribeRealtime(onDataUpdate: () => void) {
     const activeDb = db;
-    if (!activeDb) return () => {};
+    const uid = this.activeUid;
+    if (!activeDb || !uid) return () => {};
 
     const collectionsToListen = [
       { name: 'products', key: 'products' as const },
@@ -335,34 +601,45 @@ class StorageService {
     ];
 
     const unsubscribes = collectionsToListen.map(({ name, key }) => {
-      return onSnapshot(collection(activeDb, name), (snapshot) => {
-        const items: any[] = [];
-        snapshot.forEach(d => items.push(d.data()));
-        (this.db as any)[key] = items;
-        this.persist();
-        onDataUpdate();
-      }, (err) => {
-        console.warn(`Realtime listener note for ${name}:`, err);
-      });
+      const path = `shops/${uid}/${name}`;
+      return onSnapshot(
+        collection(activeDb, 'shops', uid, name),
+        (snapshot) => {
+          const items: any[] = [];
+          snapshot.forEach(d => items.push(d.data()));
+          (this.db as any)[key] = items;
+          this.persist();
+          onDataUpdate();
+        },
+        (err) => {
+          if (isOfflineFirestoreError(err)) {
+            console.warn(`Realtime listener offline for ${path}:`, err);
+          } else {
+            handleFirestoreError(err, OperationType.LIST, path);
+          }
+        }
+      );
     });
 
-    const unsubSettings = onSnapshot(doc(activeDb, 'settings', 'config'), (snapshot) => {
-      if (snapshot.exists()) {
-        const remote = { ...(snapshot.data() as Partial<ShopSettings>) };
-        if (remote.shop_name_en === 'Bani Hashim Traders') remote.shop_name_en = 'My Mobile Shop';
-        if (remote.shop_name_ur === 'بنی ہاشم ٹریڈرز') remote.shop_name_ur = 'میری موبائل شاپ';
-        if (remote.shop_address_en?.includes('Hafeez Center')) {
-          remote.shop_address_en = 'Main Market, City';
-          remote.shop_address_ur = 'مین مارکیٹ، شہر';
+    const settingsPath = `shops/${uid}/settings/config`;
+    const unsubSettings = onSnapshot(
+      doc(activeDb, 'shops', uid, 'settings', 'config'),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const remote = this.normalizeSettings(snapshot.data() as Partial<ShopSettings>);
+          this.db.settings = { ...this.db.settings, ...remote };
+          this.persist();
+          onDataUpdate();
         }
-        if (remote.invoice_prefix === 'BHT-2026') remote.invoice_prefix = 'INV-2026';
-        this.db.settings = { ...this.db.settings, ...remote };
-        this.persist();
-        onDataUpdate();
+      },
+      (err) => {
+        if (isOfflineFirestoreError(err)) {
+          console.warn(`Realtime listener offline for ${settingsPath}:`, err);
+        } else {
+          handleFirestoreError(err, OperationType.GET, settingsPath);
+        }
       }
-    }, (err) => {
-      console.warn('Realtime listener note for settings/config:', err);
-    });
+    );
 
     return () => {
       unsubscribes.forEach(unsub => unsub());
@@ -377,7 +654,7 @@ class StorageService {
 
   public setCurrentUser(user: User) {
     this.currentUser = user;
-    safeStorageSet(CURRENT_USER_KEY, JSON.stringify(user));
+    safeStorageSet(this.getCurrentUserKey(), JSON.stringify(user));
   }
 
   public loginWithPhonePin(phone: string, pin: string): User | null {
@@ -1259,13 +1536,32 @@ class StorageService {
 
   // Clear ALL data completely
   public clearAllData() {
+    const productIds = this.db.products.map(p => p.id);
+    const variantIds = this.db.variants.map(v => v.id);
+    const customerIds = this.db.customers.map(c => c.id);
+    const invoiceIds = this.db.invoices.map(i => i.id);
+    const moveIds = this.db.stockMoves.map(m => m.id);
+    const paymentIds = this.db.payments.map(p => p.id);
+    const expenseIds = (this.db.expenses || []).map(e => e.id);
+
     this.db.products = [];
     this.db.variants = [];
     this.db.customers = [];
     this.db.invoices = [];
     this.db.stockMoves = [];
     this.db.payments = [];
+    this.db.expenses = [];
+
+    productIds.forEach(id => this.deleteFromFirestore('products', id));
+    variantIds.forEach(id => this.deleteFromFirestore('variants', id));
+    customerIds.forEach(id => this.deleteFromFirestore('customers', id));
+    invoiceIds.forEach(id => this.deleteFromFirestore('invoices', id));
+    moveIds.forEach(id => this.deleteFromFirestore('stockMoves', id));
+    paymentIds.forEach(id => this.deleteFromFirestore('payments', id));
+    expenseIds.forEach(id => this.deleteFromFirestore('expenses', id));
+
     this.persist();
+    this.notifyLocal();
   }
 
   public exportDatabaseJSON(): string {

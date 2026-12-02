@@ -1,11 +1,39 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated shop owner profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["owner"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Private shop workspace root owned by a verified user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "shopName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "email", "createdAt"]
+    },
     "Product": {
       "title": "Product",
       "description": "Base mobile accessory product catalog item",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name_en": { "type": "string", "maxLength": 200 },
         "name_ur": { "type": "string", "maxLength": 200 },
         "category_id": { "type": "string", "maxLength": 100 },
@@ -14,8 +42,9 @@
         "units_per_purchase": { "type": "number" },
         "sell_unit": { "type": "string", "maxLength": 100 },
         "min_stock": { "type": "number" },
+        "track_serial": { "type": "boolean" },
         "is_active": { "type": "boolean" },
-        "created_at": { "type": "string" }
+        "created_at": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "name_en"]
     },
@@ -24,8 +53,8 @@
       "description": "Product variant with phone compatibility and pricing",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "product_id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "product_id": { "type": "string", "maxLength": 128 },
         "color": { "type": "string", "maxLength": 100 },
         "compatible_models": { "type": "array" },
         "sku": { "type": "string", "maxLength": 100 },
@@ -42,14 +71,14 @@
       "description": "Customer account with Udhaar balance tracking",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 150 },
         "phone": { "type": "string", "maxLength": 50 },
         "cnic": { "type": "string", "maxLength": 50 },
         "address": { "type": "string", "maxLength": 300 },
         "type": { "type": "string", "enum": ["retail", "wholesale"] },
         "balance": { "type": "number" },
-        "created_at": { "type": "string" }
+        "created_at": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "name"]
     },
@@ -58,42 +87,45 @@
       "description": "POS sales invoice with line items",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "number": { "type": "string", "maxLength": 100 },
-        "customer_id": { "type": "string" },
+        "customer_id": { "type": "string", "maxLength": 128 },
         "customer_name": { "type": "string", "maxLength": 150 },
         "customer_phone": { "type": "string", "maxLength": 50 },
-        "date": { "type": "string" },
+        "date": { "type": "string", "maxLength": 64 },
         "subtotal": { "type": "number" },
         "discount": { "type": "number" },
         "tax": { "type": "number" },
         "total": { "type": "number" },
         "paid": { "type": "number" },
         "balance": { "type": "number" },
-        "type": { "type": "string" },
-        "status": { "type": "string" },
-        "payment_method": { "type": "string" },
-        "user_id": { "type": "string" },
-        "user_name": { "type": "string" },
+        "type": { "type": "string", "enum": ["retail", "wholesale"] },
+        "status": { "type": "string", "enum": ["completed", "cancelled"] },
+        "payment_method": { "type": "string", "enum": ["cash", "easypaisa", "jazzcash", "bank"] },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "user_name": { "type": "string", "maxLength": 150 },
+        "note": { "type": "string", "maxLength": 500 },
+        "cancelled_reason": { "type": "string", "maxLength": 500 },
+        "cancelled_at": { "type": "string", "maxLength": 64 },
         "items": { "type": "array" }
       },
-      "required": ["id", "number", "total", "paid"]
+      "required": ["id", "number", "total", "paid", "status"]
     },
     "StockMove": {
       "title": "StockMove",
       "description": "Audit movement of stock in and out of shop",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "variant_id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "variant_id": { "type": "string", "maxLength": 128 },
         "qty": { "type": "number" },
-        "type": { "type": "string" },
-        "ref_type": { "type": "string" },
-        "ref_id": { "type": "string" },
-        "user_id": { "type": "string" },
-        "user_name": { "type": "string" },
-        "note": { "type": "string" },
-        "created_at": { "type": "string" }
+        "type": { "type": "string", "maxLength": 50 },
+        "ref_type": { "type": "string", "maxLength": 50 },
+        "ref_id": { "type": "string", "maxLength": 128 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "user_name": { "type": "string", "maxLength": 150 },
+        "note": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "variant_id", "qty", "type"]
     },
@@ -102,27 +134,40 @@
       "description": "Shop settings and receipt preferences",
       "type": "object",
       "properties": {
-        "shop_name_en": { "type": "string" },
-        "shop_name_ur": { "type": "string" },
-        "shop_phone": { "type": "string" },
-        "shop_address_en": { "type": "string" },
-        "shop_address_ur": { "type": "string" }
-      }
+        "shop_name_en": { "type": "string", "maxLength": 150 },
+        "shop_name_ur": { "type": "string", "maxLength": 150 },
+        "shop_phone": { "type": "string", "maxLength": 50 },
+        "shop_whatsapp": { "type": "string", "maxLength": 50 },
+        "shop_address_en": { "type": "string", "maxLength": 300 },
+        "shop_address_ur": { "type": "string", "maxLength": 300 },
+        "invoice_prefix": { "type": "string", "maxLength": 50 },
+        "tax_rate": { "type": "number" },
+        "currency_symbol": { "type": "string", "maxLength": 20 },
+        "receipt_footer_en": { "type": "string", "maxLength": 300 },
+        "receipt_footer_ur": { "type": "string", "maxLength": 300 },
+        "custom_terms_en": { "type": "string", "maxLength": 500 },
+        "custom_terms_ur": { "type": "string", "maxLength": 500 },
+        "printer_type": { "type": "string", "enum": ["58mm", "80mm", "a5"] },
+        "firebase_project_id": { "type": "string", "maxLength": 128 },
+        "firebase_database_id": { "type": "string", "maxLength": 128 },
+        "firebase_sync_enabled": { "type": "boolean" }
+      },
+      "required": ["shop_name_en"]
     },
     "Payment": {
       "title": "Payment",
       "description": "Customer payment and Udhaar recovery record",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "invoice_id": { "type": "string" },
-        "customer_id": { "type": "string" },
-        "supplier_id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoice_id": { "type": "string", "maxLength": 128 },
+        "customer_id": { "type": "string", "maxLength": 128 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
         "amount": { "type": "number" },
-        "method": { "type": "string" },
-        "date": { "type": "string" },
-        "note": { "type": "string" },
-        "user_id": { "type": "string" }
+        "method": { "type": "string", "enum": ["cash", "easypaisa", "jazzcash", "bank"] },
+        "date": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "user_id": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "amount", "method", "date"]
     },
@@ -131,49 +176,57 @@
       "description": "Shop operating expense entry",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "category": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "maxLength": 50 },
         "amount": { "type": "number" },
-        "method": { "type": "string" },
-        "date": { "type": "string" },
-        "note": { "type": "string" },
-        "user_id": { "type": "string" }
+        "method": { "type": "string", "enum": ["cash", "easypaisa", "jazzcash", "bank"] },
+        "date": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "user_id": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "category", "amount", "method", "date"]
     }
   },
   "firestore": {
-    "/products/{productId}": {
+    "/users/{userId}": {
+      "schema": "#/entities/UserProfile",
+      "description": "Private user account profiles"
+    },
+    "/shops/{shopId}": {
+      "schema": "#/entities/Shop",
+      "description": "Private shop workspace owned by authenticated user"
+    },
+    "/shops/{shopId}/products/{productId}": {
       "schema": "#/entities/Product",
-      "description": "All accessories products"
+      "description": "Shop-scoped accessories products"
     },
-    "/variants/{variantId}": {
+    "/shops/{shopId}/variants/{variantId}": {
       "schema": "#/entities/Variant",
-      "description": "All accessory variants"
+      "description": "Shop-scoped accessory variants"
     },
-    "/customers/{customerId}": {
+    "/shops/{shopId}/customers/{customerId}": {
       "schema": "#/entities/Customer",
-      "description": "Customer accounts and Udhaar ledgers"
+      "description": "Shop-scoped customer accounts and Udhaar ledgers"
     },
-    "/invoices/{invoiceId}": {
+    "/shops/{shopId}/invoices/{invoiceId}": {
       "schema": "#/entities/Invoice",
-      "description": "Completed and cancelled sales invoices"
+      "description": "Shop-scoped completed and cancelled sales invoices"
     },
-    "/payments/{paymentId}": {
+    "/shops/{shopId}/payments/{paymentId}": {
       "schema": "#/entities/Payment",
-      "description": "Customer Udhaar payments and recoveries"
+      "description": "Shop-scoped customer Udhaar payments and recoveries"
     },
-    "/expenses/{expenseId}": {
+    "/shops/{shopId}/expenses/{expenseId}": {
       "schema": "#/entities/Expense",
-      "description": "Shop operating expenses"
+      "description": "Shop-scoped operating expenses"
     },
-    "/stockMoves/{moveId}": {
+    "/shops/{shopId}/stockMoves/{moveId}": {
       "schema": "#/entities/StockMove",
-      "description": "Audit logs of inventory changes"
+      "description": "Shop-scoped audit logs of inventory changes"
     },
-    "/settings/config": {
+    "/shops/{shopId}/settings/config": {
       "schema": "#/entities/Settings",
-      "description": "Shop configuration"
+      "description": "Shop-scoped configuration"
     }
   }
 }

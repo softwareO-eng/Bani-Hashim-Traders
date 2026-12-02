@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { FirebaseProvider, useFirebaseAuth } from './context/FirebaseContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { storage } from './services/storage';
 import { User } from './types';
 import { Header } from './components/Header';
@@ -14,7 +16,7 @@ import { ReportsScreen } from './screens/ReportsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { 
   ShoppingCart, Receipt, Package, ArrowUpDown, 
-  ClipboardCheck, Users, BarChart3, Settings as SettingsIcon, LogOut
+  ClipboardCheck, Users, BarChart3, Settings as SettingsIcon, Loader2
 } from 'lucide-react';
 
 type ScreenId = 
@@ -28,13 +30,21 @@ type ScreenId =
   | 'settings';
 
 const MainApp: React.FC = () => {
-  const { t, isRTL } = useLanguage();
-  const [currentUser, setCurrentUser] = useState<User | null>(() => storage.getCurrentUser());
+  const { t } = useLanguage();
+  const { firebaseUser, authReady } = useFirebaseAuth();
+  const [currentUser, setCurrentUser] = useState<User>(() => storage.getCurrentUser());
   const [activeScreen, setActiveScreen] = useState<ScreenId>('pos');
   const [, setRealtimeTick] = useState(0);
 
-  // Real-time Firestore & local settings sync listener across all connected devices
+  // Sync terminal user and attach Firestore listeners ONLY after authentication is ready
   useEffect(() => {
+    if (!authReady || !firebaseUser) {
+      return;
+    }
+
+    setCurrentUser(storage.getCurrentUser());
+    setActiveScreen('pos');
+
     const updateTitleAndTick = () => {
       const s = storage.getSettings();
       if (s.shop_name_en || s.shop_name_ur) {
@@ -50,10 +60,19 @@ const MainApp: React.FC = () => {
       unsubRemote();
       unsubLocal();
     };
-  }, []);
+  }, [authReady, firebaseUser]);
 
-  if (!currentUser) {
-    return <LoginScreen onLoginSuccess={user => setCurrentUser(user)} />;
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-6 text-white">
+        <Loader2 className="w-8 h-8 animate-spin text-emerald-400 mb-3" />
+        <p className="text-xs text-slate-300 font-medium">Loading POS System...</p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return <LoginScreen />;
   }
 
   // Navigation items tailored by user role
@@ -93,7 +112,6 @@ const MainApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col antialiased">
-      
       {/* Top Header */}
       <Header
         currentUser={currentUser}
@@ -132,7 +150,7 @@ const MainApp: React.FC = () => {
         {renderActiveScreen()}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (Optimized for Android Phone usage in Pakistan) */}
+      {/* Mobile Bottom Navigation Bar */}
       <div className="sm:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 flex items-center justify-around py-1.5 px-1 z-40 shadow-lg">
         {navItems.slice(0, 6).map(item => {
           const Icon = item.icon;
@@ -152,7 +170,6 @@ const MainApp: React.FC = () => {
           );
         })}
       </div>
-
     </div>
   );
 };
@@ -160,7 +177,11 @@ const MainApp: React.FC = () => {
 export default function App() {
   return (
     <LanguageProvider>
-      <MainApp />
+      <ErrorBoundary>
+        <FirebaseProvider>
+          <MainApp />
+        </FirebaseProvider>
+      </ErrorBoundary>
     </LanguageProvider>
   );
 }

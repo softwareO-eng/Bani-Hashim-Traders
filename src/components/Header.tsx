@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { useFirebaseAuth } from '../context/FirebaseContext';
 import { storage } from '../services/storage';
 import { User, UserRole } from '../types';
 import { 
-  Globe, Wifi, WifiOff, Shield, UserCircle, LogOut, 
-  Store, ChevronDown, Check, BarChart3, Users, Package, ArrowUpDown, ClipboardCheck
+  Globe, Wifi, WifiOff, Shield, LogOut, 
+  Store, ChevronDown, Check, BarChart3, Users, Package
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -21,6 +22,7 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate
 }) => {
   const { language, toggleLanguage, t, isRTL } = useLanguage();
+  const { firebaseUser, signOut } = useFirebaseAuth();
   const settings = storage.getSettings();
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -39,8 +41,6 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   const handleSwitchRole = (targetRole: UserRole) => {
-    const target = storage.getCurrentUser();
-    const allUsers = storage.getCurrentUser(); // will look up in list
     const found = storage['db'].users.find((u: User) => u.role === targetRole);
     if (found) {
       storage.setCurrentUser(found);
@@ -142,10 +142,13 @@ export const Header: React.FC<HeaderProps> = ({
                 className={`absolute ${isRTL ? 'left-0' : 'right-0'} mt-2 w-64 bg-white rounded-2xl shadow-xl border border-slate-200 py-2 z-50 animate-in fade-in zoom-in-95`}
               >
                 <div className="px-4 py-2 border-b border-slate-100">
-                  <p className="text-xs text-slate-500">{isRTL ? 'لاگ ان شدہ صارف:' : 'Signed in as:'}</p>
-                  <p className="text-sm font-bold text-slate-900">
-                    {currentUser.role === 'owner' ? t('roles.owner') : currentUser.name}
+                  <p className="text-xs text-slate-500">{isRTL ? 'لاگ ان شدہ اکاؤنٹ:' : 'Signed in account:'}</p>
+                  <p className="text-sm font-bold text-slate-900 truncate">
+                    {firebaseUser?.displayName || (currentUser.role === 'owner' ? t('roles.owner') : currentUser.name)}
                   </p>
+                  {firebaseUser?.email && (
+                    <p className="text-[11px] text-slate-500 truncate font-mono">{firebaseUser.email}</p>
+                  )}
                   <span className={`inline-block px-2 py-0.5 mt-1 rounded text-[10px] font-semibold border ${roleInfo.bg}`}>
                     {roleInfo.label}
                   </span>
@@ -239,6 +242,19 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <Shield className="w-4 h-4 text-slate-500" />
                   <span>{t('nav.settings')}</span>
+                </button>
+
+                <div className="border-t border-slate-100 my-1"></div>
+
+                <button
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    signOut();
+                  }}
+                  className="w-full px-3 py-2 text-start text-xs text-red-600 font-semibold hover:bg-red-50 flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4 text-red-500" />
+                  <span>{t('nav.logout')}</span>
                 </button>
               </div>
             )}

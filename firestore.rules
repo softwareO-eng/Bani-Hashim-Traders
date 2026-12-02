@@ -1,63 +1,481 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper functions
-    function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
-    }
 
-    // Default deny for unmapped paths
+    // Global safety net: default deny everything
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Products collection
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'maazq12345678@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isShopOwner(shopId) {
+      return isOwner(shopId) &&
+        exists(/databases/$(database)/documents/shops/$(shopId)) &&
+        get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is bool);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+        data.role == 'owner' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'displayName', 150) &&
+        isOptionalString(data, 'photoURL', 500);
+    }
+
+    function isValidShop(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'email', 'shopName', 'createdAt', 'updatedAt']) &&
+        data.ownerId == shopId &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'shopName', 150);
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll(['id', 'name_en']) &&
+        data.keys().hasOnly([
+          'id', 'name_en', 'name_ur', 'category_id', 'brand',
+          'purchase_unit', 'units_per_purchase', 'sell_unit',
+          'min_stock', 'track_serial', 'is_active', 'created_at'
+        ]) &&
+        data.id == productId &&
+        data.name_en is string && data.name_en.size() > 0 && data.name_en.size() <= 200 &&
+        isOptionalString(data, 'name_ur', 200) &&
+        isOptionalString(data, 'category_id', 100) &&
+        isOptionalString(data, 'brand', 100) &&
+        isOptionalString(data, 'purchase_unit', 100) &&
+        isOptionalNumber(data, 'units_per_purchase') &&
+        isOptionalString(data, 'sell_unit', 100) &&
+        isOptionalNumber(data, 'min_stock') &&
+        isOptionalBool(data, 'track_serial') &&
+        isOptionalBool(data, 'is_active') &&
+        isOptionalString(data, 'created_at', 64);
+    }
+
+    function isValidVariant(data, variantId) {
+      return data.keys().hasAll(['id', 'product_id', 'sku', 'retail_price', 'stock']) &&
+        data.keys().hasOnly([
+          'id', 'product_id', 'color', 'compatible_models',
+          'sku', 'barcode', 'cost', 'retail_price', 'wholesale_price', 'stock'
+        ]) &&
+        data.id == variantId &&
+        data.product_id is string && data.product_id.size() > 0 && data.product_id.size() <= 128 &&
+        data.sku is string && data.sku.size() > 0 && data.sku.size() <= 100 &&
+        data.retail_price is number && data.retail_price >= 0 &&
+        data.stock is number &&
+        isOptionalString(data, 'color', 100) &&
+        isOptionalString(data, 'barcode', 100) &&
+        isOptionalNumber(data, 'cost') &&
+        isOptionalNumber(data, 'wholesale_price') &&
+        (
+          !('compatible_models' in data) ||
+          data.compatible_models == null ||
+          (
+            data.compatible_models is list &&
+            data.compatible_models.size() <= 50 &&
+            (data.compatible_models.size() == 0 || data.compatible_models[0] is string)
+          )
+        );
+    }
+
+    function isValidCustomer(data, customerId) {
+      return data.keys().hasAll(['id', 'name', 'type', 'balance']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'cnic', 'address', 'type', 'balance', 'created_at']) &&
+        data.id == customerId &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 150 &&
+        data.type in ['retail', 'wholesale'] &&
+        data.balance is number &&
+        isOptionalString(data, 'phone', 50) &&
+        isOptionalString(data, 'cnic', 50) &&
+        isOptionalString(data, 'address', 300) &&
+        isOptionalString(data, 'created_at', 64);
+    }
+
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll(['id', 'number', 'total', 'paid', 'balance', 'status', 'items']) &&
+        data.keys().hasOnly([
+          'id', 'number', 'customer_id', 'customer_name', 'customer_phone',
+          'date', 'subtotal', 'discount', 'tax', 'total', 'paid', 'balance',
+          'type', 'status', 'payment_method', 'user_id', 'user_name',
+          'note', 'cancelled_reason', 'cancelled_at', 'items'
+        ]) &&
+        data.id == invoiceId &&
+        data.number is string && data.number.size() > 0 && data.number.size() <= 100 &&
+        data.total is number && data.total >= 0 &&
+        data.paid is number && data.paid >= 0 &&
+        data.balance is number && data.balance >= 0 &&
+        data.status in ['completed', 'cancelled'] &&
+        data.items is list && data.items.size() > 0 && data.items.size() <= 200 && data.items[0] is map &&
+        isOptionalString(data, 'customer_id', 128) &&
+        isOptionalString(data, 'customer_name', 150) &&
+        isOptionalString(data, 'customer_phone', 50) &&
+        isOptionalString(data, 'date', 64) &&
+        isOptionalNumber(data, 'subtotal') &&
+        isOptionalNumber(data, 'discount') &&
+        isOptionalNumber(data, 'tax') &&
+        isOptionalString(data, 'type', 30) &&
+        isOptionalString(data, 'payment_method', 30) &&
+        isOptionalString(data, 'user_id', 128) &&
+        isOptionalString(data, 'user_name', 150) &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'cancelled_reason', 500) &&
+        isOptionalString(data, 'cancelled_at', 64);
+    }
+
+    function isValidPayment(data, paymentId) {
+      return data.keys().hasAll(['id', 'amount', 'method', 'date']) &&
+        data.keys().hasOnly([
+          'id', 'invoice_id', 'customer_id', 'supplier_id',
+          'amount', 'method', 'date', 'note', 'user_id'
+        ]) &&
+        data.id == paymentId &&
+        data.amount is number && data.amount >= 0 &&
+        data.method in ['cash', 'easypaisa', 'jazzcash', 'bank'] &&
+        data.date is string && data.date.size() > 0 && data.date.size() <= 64 &&
+        isOptionalString(data, 'invoice_id', 128) &&
+        isOptionalString(data, 'customer_id', 128) &&
+        isOptionalString(data, 'supplier_id', 128) &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'user_id', 128);
+    }
+
+    function isValidExpense(data, expenseId) {
+      return data.keys().hasAll(['id', 'category', 'amount', 'method', 'date']) &&
+        data.keys().hasOnly(['id', 'category', 'amount', 'method', 'date', 'note', 'user_id']) &&
+        data.id == expenseId &&
+        data.category is string && data.category.size() > 0 && data.category.size() <= 50 &&
+        data.amount is number && data.amount >= 0 &&
+        data.method in ['cash', 'easypaisa', 'jazzcash', 'bank'] &&
+        data.date is string && data.date.size() > 0 && data.date.size() <= 64 &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'user_id', 128);
+    }
+
+    function isValidStockMove(data, moveId) {
+      return data.keys().hasAll(['id', 'variant_id', 'qty', 'type']) &&
+        data.keys().hasOnly([
+          'id', 'variant_id', 'qty', 'type', 'ref_type', 'ref_id',
+          'user_id', 'user_name', 'note', 'created_at'
+        ]) &&
+        data.id == moveId &&
+        data.variant_id is string && data.variant_id.size() > 0 && data.variant_id.size() <= 128 &&
+        data.qty is number &&
+        data.type is string && data.type.size() > 0 && data.type.size() <= 50 &&
+        isOptionalString(data, 'ref_type', 50) &&
+        isOptionalString(data, 'ref_id', 128) &&
+        isOptionalString(data, 'user_id', 128) &&
+        isOptionalString(data, 'user_name', 150) &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'created_at', 64);
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['shop_name_en']) &&
+        data.keys().hasOnly([
+          'shop_name_en', 'shop_name_ur', 'shop_address_en', 'shop_address_ur',
+          'shop_phone', 'shop_whatsapp', 'invoice_prefix', 'tax_rate',
+          'currency_symbol', 'receipt_footer_en', 'receipt_footer_ur',
+          'custom_terms_en', 'custom_terms_ur', 'printer_type',
+          'firebase_project_id', 'firebase_database_id', 'firebase_sync_enabled'
+        ]) &&
+        data.shop_name_en is string && data.shop_name_en.size() > 0 && data.shop_name_en.size() <= 150 &&
+        isOptionalString(data, 'shop_name_ur', 150) &&
+        isOptionalString(data, 'shop_address_en', 300) &&
+        isOptionalString(data, 'shop_address_ur', 300) &&
+        isOptionalString(data, 'shop_phone', 50) &&
+        isOptionalString(data, 'shop_whatsapp', 50) &&
+        isOptionalString(data, 'invoice_prefix', 50) &&
+        isOptionalNumber(data, 'tax_rate') &&
+        isOptionalString(data, 'currency_symbol', 20) &&
+        isOptionalString(data, 'receipt_footer_en', 300) &&
+        isOptionalString(data, 'receipt_footer_ur', 300) &&
+        isOptionalString(data, 'custom_terms_en', 500) &&
+        isOptionalString(data, 'custom_terms_ur', 500) &&
+        isOptionalString(data, 'printer_type', 20) &&
+        isOptionalString(data, 'firebase_project_id', 128) &&
+        isOptionalString(data, 'firebase_database_id', 128) &&
+        isOptionalBool(data, 'firebase_sync_enabled');
+    }
+
+    // --- Admin registry (server/console managed only) ---
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId);
+      allow list, write: if false;
+    }
+
+    // --- User Profiles ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Private Per-User Shop Workspaces ---
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && (isOwner(shopId) || isAdmin());
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(shopId) &&
+        isValidId(shopId) &&
+        isValidShop(incoming(), shopId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(shopId) &&
+        isValidId(shopId) &&
+        isValidShop(incoming(), shopId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'shopName', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(shopId);
+
+      // Products
+      match /products/{productId} {
+        allow get: if isValidId(productId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(productId) &&
+          isValidProduct(incoming(), productId) &&
+          isShopOwner(shopId);
+        allow update: if isValidId(productId) &&
+          isValidProduct(incoming(), productId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name_en', 'name_ur', 'category_id', 'brand',
+            'purchase_unit', 'units_per_purchase', 'sell_unit',
+            'min_stock', 'track_serial', 'is_active'
+          ]);
+        allow delete: if isValidId(productId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Variants
+      match /variants/{variantId} {
+        allow get: if isValidId(variantId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(variantId) &&
+          isValidVariant(incoming(), variantId) &&
+          isShopOwner(shopId);
+        allow update: if isValidId(variantId) &&
+          isValidVariant(incoming(), variantId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          incoming().product_id == existing().product_id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'color', 'compatible_models', 'sku', 'barcode',
+            'cost', 'retail_price', 'wholesale_price', 'stock'
+          ]);
+        allow delete: if isValidId(variantId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Customers (with PII & Udhaar)
+      match /customers/{customerId} {
+        allow get: if isValidId(customerId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(customerId) &&
+          isValidCustomer(incoming(), customerId) &&
+          isShopOwner(shopId);
+        allow update: if isValidId(customerId) &&
+          isValidCustomer(incoming(), customerId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'cnic', 'address', 'type', 'balance'
+          ]);
+        allow delete: if isValidId(customerId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Invoices (with Terminal State Lock on cancelled)
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(invoiceId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(invoiceId) &&
+          isValidInvoice(incoming(), invoiceId) &&
+          incoming().status == 'completed' &&
+          isShopOwner(shopId);
+        allow update: if isValidId(invoiceId) &&
+          isValidInvoice(incoming(), invoiceId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          (
+            isAdmin() ||
+            (
+              existing().status != 'cancelled' &&
+              (
+                (
+                  incoming().status == 'completed' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'customer_id', 'customer_name', 'customer_phone',
+                    'subtotal', 'discount', 'tax', 'total', 'paid', 'balance',
+                    'payment_method', 'note', 'items'
+                  ])
+                ) ||
+                (
+                  incoming().status == 'cancelled' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'cancelled_reason', 'cancelled_at'
+                  ])
+                )
+              )
+            )
+          );
+        allow delete: if isValidId(invoiceId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Payments (Udhaar recoveries)
+      match /payments/{paymentId} {
+        allow get: if isValidId(paymentId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(paymentId) &&
+          isValidPayment(incoming(), paymentId) &&
+          isShopOwner(shopId);
+        allow update: if isValidId(paymentId) &&
+          isValidPayment(incoming(), paymentId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'method', 'note']);
+        allow delete: if isValidId(paymentId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Expenses
+      match /expenses/{expenseId} {
+        allow get: if isValidId(expenseId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(expenseId) &&
+          isValidExpense(incoming(), expenseId) &&
+          isShopOwner(shopId);
+        allow update: if isValidId(expenseId) &&
+          isValidExpense(incoming(), expenseId) &&
+          isShopOwner(shopId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'amount', 'method', 'note', 'date']);
+        allow delete: if isValidId(expenseId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Stock Movements
+      match /stockMoves/{moveId} {
+        allow get: if isValidId(moveId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if isValidId(moveId) &&
+          isValidStockMove(incoming(), moveId) &&
+          isShopOwner(shopId);
+        allow update: if false;
+        allow delete: if isValidId(moveId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // Shop Settings
+      match /settings/{settingId} {
+        allow get: if settingId == 'config' && (isShopOwner(shopId) || isAdmin());
+        allow list: if isOwner(shopId);
+        allow create: if settingId == 'config' &&
+          isValidSettings(incoming()) &&
+          isShopOwner(shopId);
+        allow update: if settingId == 'config' &&
+          isValidSettings(incoming()) &&
+          isShopOwner(shopId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shop_name_en', 'shop_name_ur', 'shop_address_en', 'shop_address_ur',
+            'shop_phone', 'shop_whatsapp', 'invoice_prefix', 'tax_rate',
+            'currency_symbol', 'receipt_footer_en', 'receipt_footer_ur',
+            'custom_terms_en', 'custom_terms_ur', 'printer_type',
+            'firebase_project_id', 'firebase_database_id', 'firebase_sync_enabled'
+          ]);
+        allow delete: if isAdmin() && settingId == 'config';
+      }
+    }
+
+    // --- Legacy Top-Level Collections (Admin Read-Only for 1-time migration) ---
     match /products/{productId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(productId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Variants collection
     match /variants/{variantId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(variantId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Customers collection (with Udhaar)
     match /customers/{customerId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(customerId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Invoices collection
     match /invoices/{invoiceId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(invoiceId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Payments collection (Udhaar recoveries)
     match /payments/{paymentId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(paymentId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Expenses collection
     match /expenses/{expenseId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(expenseId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Stock movements audit log
     match /stockMoves/{moveId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(moveId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
-
-    // Shop settings
     match /settings/{settingId} {
-      allow read: if true;
-      allow create, update, delete: if isValidId(settingId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }
