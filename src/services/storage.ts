@@ -246,10 +246,10 @@ class StorageService {
     return data;
   }
 
-  public async setAuthenticatedUser(firebaseUser: FirebaseUser): Promise<void> {
+  public setAuthenticatedUserLocal(firebaseUser: FirebaseUser): void {
     this.activeUid = firebaseUser.uid;
 
-    // Load user-scoped local cache immediately
+    // Load user-scoped local cache immediately so UI opens with zero network delay
     const saved = safeStorageGet(this.getStorageKey());
     if (saved) {
       try {
@@ -300,10 +300,22 @@ class StorageService {
 
     safeStorageSet(this.getCurrentUserKey(), JSON.stringify(this.currentUser));
     this.persist();
+    this.notifyLocal();
 
     this.workspaceReadyPromise = this.ensureShopWorkspace(firebaseUser);
-    await this.workspaceReadyPromise;
-    await this.syncFromFirebase();
+    this.workspaceReadyPromise
+      .then(() => {
+        if (this.activeUid === firebaseUser.uid) {
+          return this.syncFromFirebase();
+        }
+      })
+      .catch(err => {
+        console.warn('Background workspace sync notice:', err);
+      });
+  }
+
+  public async setAuthenticatedUser(firebaseUser: FirebaseUser): Promise<void> {
+    this.setAuthenticatedUserLocal(firebaseUser);
   }
 
   public clearAuthenticatedSession(): void {
@@ -549,39 +561,46 @@ class StorageService {
       { name: 'stockMoves', key: 'stockMoves' as const }
     ];
 
-    for (const { name, key } of collectionsToSync) {
-      const path = `shops/${uid}/${name}`;
-      try {
-        const snap = await getDocs(collection(db, 'shops', uid, name));
-        const items: any[] = [];
-        snap.forEach(d => items.push(d.data()));
-        (this.db as any)[key] = items;
-      } catch (e) {
-        if (isOfflineFirestoreError(e)) {
-          console.warn(`Offline initial pull for ${path}:`, e);
-          return;
+    await Promise.all([
+      ...collectionsToSync.map(async ({ name, key }) => {
+        const path = `shops/${uid}/${name}`;
+        try {
+          const snap = await getDocs(collection(db!, 'shops', uid, name));
+          if (this.activeUid !== uid) return;
+          const items: any[] = [];
+          snap.forEach(d => items.push(d.data()));
+          (this.db as any)[key] = items;
+        } catch (e) {
+          if (isOfflineFirestoreError(e)) {
+            console.warn(`Offline initial pull for ${path}:`, e);
+          } else {
+            handleFirestoreError(e, OperationType.LIST, path);
+          }
         }
-        handleFirestoreError(e, OperationType.LIST, path);
-      }
-    }
+      }),
+      (async () => {
+        const settingsPath = `shops/${uid}/settings/config`;
+        try {
+          const settingsSnap = await getDoc(doc(db!, 'shops', uid, 'settings', 'config'));
+          if (this.activeUid !== uid) return;
+          if (settingsSnap.exists()) {
+            const remote = this.normalizeSettings(settingsSnap.data() as Partial<ShopSettings>);
+            this.db.settings = { ...this.db.settings, ...remote };
+          }
+        } catch (e) {
+          if (isOfflineFirestoreError(e)) {
+            console.warn(`Offline settings pull for ${settingsPath}:`, e);
+          } else {
+            handleFirestoreError(e, OperationType.GET, settingsPath);
+          }
+        }
+      })()
+    ]);
 
-    const settingsPath = `shops/${uid}/settings/config`;
-    try {
-      const settingsSnap = await getDoc(doc(db, 'shops', uid, 'settings', 'config'));
-      if (settingsSnap.exists()) {
-        const remote = this.normalizeSettings(settingsSnap.data() as Partial<ShopSettings>);
-        this.db.settings = { ...this.db.settings, ...remote };
-      }
-    } catch (e) {
-      if (isOfflineFirestoreError(e)) {
-        console.warn(`Offline settings pull for ${settingsPath}:`, e);
-      } else {
-        handleFirestoreError(e, OperationType.GET, settingsPath);
-      }
+    if (this.activeUid === uid) {
+      this.persist();
+      this.notifyLocal();
     }
-
-    this.persist();
-    this.notifyLocal();
   }
 
   // Real-time bidirectional listener setup for instantly syncing all connected devices of this shop
@@ -590,60 +609,80 @@ class StorageService {
     const uid = this.activeUid;
     if (!activeDb || !uid) return () => {};
 
-    const collectionsToListen = [
-      { name: 'products', key: 'products' as const },
-      { name: 'variants', key: 'variants' as const },
-      { name: 'customers', key: 'customers' as const },
-      { name: 'invoices', key: 'invoices' as const },
-      { name: 'payments', key: 'payments' as const },
-      { name: 'expenses', key: 'expenses' as const },
-      { name: 'stockMoves', key: 'stockMoves' as const }
-    ];
+    let cancelled = false;
+    let activeUnsubs: Array<() => void> = [];
 
-    const unsubscribes = collectionsToListen.map(({ name, key }) => {
-      const path = `shops/${uid}/${name}`;
-      return onSnapshot(
-        collection(activeDb, 'shops', uid, name),
+    const attachListeners = async () => {
+      if (this.workspaceReadyPromise) {
+        try {
+          await this.workspaceReadyPromise;
+        } catch {
+          // continue cleanly in offline mode
+        }
+      }
+      if (cancelled || this.activeUid !== uid) return;
+
+      const collectionsToListen = [
+        { name: 'products', key: 'products' as const },
+        { name: 'variants', key: 'variants' as const },
+        { name: 'customers', key: 'customers' as const },
+        { name: 'invoices', key: 'invoices' as const },
+        { name: 'payments', key: 'payments' as const },
+        { name: 'expenses', key: 'expenses' as const },
+        { name: 'stockMoves', key: 'stockMoves' as const }
+      ];
+
+      const unsubscribes = collectionsToListen.map(({ name, key }) => {
+        const path = `shops/${uid}/${name}`;
+        return onSnapshot(
+          collection(activeDb, 'shops', uid, name),
+          (snapshot) => {
+            if (cancelled || this.activeUid !== uid) return;
+            const items: any[] = [];
+            snapshot.forEach(d => items.push(d.data()));
+            (this.db as any)[key] = items;
+            this.persist();
+            onDataUpdate();
+          },
+          (err) => {
+            if (isOfflineFirestoreError(err)) {
+              console.warn(`Realtime listener offline for ${path}:`, err);
+            } else {
+              handleFirestoreError(err, OperationType.LIST, path);
+            }
+          }
+        );
+      });
+
+      const settingsPath = `shops/${uid}/settings/config`;
+      const unsubSettings = onSnapshot(
+        doc(activeDb, 'shops', uid, 'settings', 'config'),
         (snapshot) => {
-          const items: any[] = [];
-          snapshot.forEach(d => items.push(d.data()));
-          (this.db as any)[key] = items;
-          this.persist();
-          onDataUpdate();
+          if (cancelled || this.activeUid !== uid) return;
+          if (snapshot.exists()) {
+            const remote = this.normalizeSettings(snapshot.data() as Partial<ShopSettings>);
+            this.db.settings = { ...this.db.settings, ...remote };
+            this.persist();
+            onDataUpdate();
+          }
         },
         (err) => {
           if (isOfflineFirestoreError(err)) {
-            console.warn(`Realtime listener offline for ${path}:`, err);
+            console.warn(`Realtime listener offline for ${settingsPath}:`, err);
           } else {
-            handleFirestoreError(err, OperationType.LIST, path);
+            handleFirestoreError(err, OperationType.GET, settingsPath);
           }
         }
       );
-    });
 
-    const settingsPath = `shops/${uid}/settings/config`;
-    const unsubSettings = onSnapshot(
-      doc(activeDb, 'shops', uid, 'settings', 'config'),
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const remote = this.normalizeSettings(snapshot.data() as Partial<ShopSettings>);
-          this.db.settings = { ...this.db.settings, ...remote };
-          this.persist();
-          onDataUpdate();
-        }
-      },
-      (err) => {
-        if (isOfflineFirestoreError(err)) {
-          console.warn(`Realtime listener offline for ${settingsPath}:`, err);
-        } else {
-          handleFirestoreError(err, OperationType.GET, settingsPath);
-        }
-      }
-    );
+      activeUnsubs = [...unsubscribes, unsubSettings];
+    };
+
+    attachListeners();
 
     return () => {
-      unsubscribes.forEach(unsub => unsub());
-      unsubSettings();
+      cancelled = true;
+      activeUnsubs.forEach(unsub => unsub());
     };
   }
 

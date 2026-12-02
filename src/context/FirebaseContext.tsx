@@ -26,16 +26,30 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!auth) {
+    const activeAuth = auth;
+    if (!activeAuth) {
       setAuthReady(true);
       setAuthError('Firebase Authentication is not configured.');
       return;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let resolved = false;
+    const failsafeTimer = window.setTimeout(() => {
+      if (!resolved) {
+        if (activeAuth.currentUser) {
+          storage.setAuthenticatedUserLocal(activeAuth.currentUser);
+          setFirebaseUser(activeAuth.currentUser);
+        }
+        setAuthReady(true);
+      }
+    }, 3500);
+
+    const unsubscribe = onAuthStateChanged(activeAuth, (user) => {
+      resolved = true;
+      window.clearTimeout(failsafeTimer);
       try {
         if (user) {
-          await storage.setAuthenticatedUser(user);
+          storage.setAuthenticatedUserLocal(user);
           setFirebaseUser(user);
         } else {
           storage.clearAuthenticatedSession();
@@ -49,7 +63,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      window.clearTimeout(failsafeTimer);
+      unsubscribe();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
