@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
@@ -24,6 +24,19 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const signingInRef = useRef(false);
+  const activeUidRef = useRef<string | null>(null);
+
+  const applySignedInUser = useCallback((user: FirebaseUser) => {
+    if (activeUidRef.current === user.uid) {
+      setAuthReady(true);
+      return;
+    }
+    activeUidRef.current = user.uid;
+    storage.setAuthenticatedUserLocal(user);
+    setFirebaseUser(user);
+    setAuthReady(true);
+  }, []);
 
   useEffect(() => {
     const activeAuth = auth;
@@ -37,28 +50,38 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const failsafeTimer = window.setTimeout(() => {
       if (!resolved) {
         if (activeAuth.currentUser) {
-          storage.setAuthenticatedUserLocal(activeAuth.currentUser);
-          setFirebaseUser(activeAuth.currentUser);
+          applySignedInUser(activeAuth.currentUser);
+        } else {
+          setAuthReady(true);
         }
+      }
+    }, 8000);
+
+    // Wait for initial persistence restoration cleanly
+    activeAuth.authStateReady?.().then(() => {
+      resolved = true;
+      window.clearTimeout(failsafeTimer);
+      if (activeAuth.currentUser) {
+        applySignedInUser(activeAuth.currentUser);
+      } else {
         setAuthReady(true);
       }
-    }, 3500);
+    }).catch(() => {});
 
     const unsubscribe = onAuthStateChanged(activeAuth, (user) => {
       resolved = true;
       window.clearTimeout(failsafeTimer);
       try {
         if (user) {
-          storage.setAuthenticatedUserLocal(user);
-          setFirebaseUser(user);
+          applySignedInUser(user);
         } else {
           storage.clearAuthenticatedSession();
           setFirebaseUser(null);
+          setAuthReady(true);
         }
       } catch (err) {
         console.error('Auth state initialization error:', err);
         setAuthError(err instanceof Error ? err.message : 'Failed to initialize shop session.');
-      } finally {
         setAuthReady(true);
       }
     });
@@ -67,17 +90,31 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.clearTimeout(failsafeTimer);
       unsubscribe();
     };
-  }, []);
+  }, [applySignedInUser]);
 
   const signInWithGoogle = useCallback(async () => {
+    if (signingInRef.current) return;
+    signingInRef.current = true;
     setAuthError(null);
     setIsSigningIn(true);
+
     try {
-      await firebaseSignInWithGoogle();
+      const user = await firebaseSignInWithGoogle();
+      if (user) {
+        applySignedInUser(user);
+      }
     } catch (err: any) {
+      // Check if Firebase Auth actually signed the user in despite a popup handoff hiccup
+      if (auth?.currentUser) {
+        applySignedInUser(auth.currentUser);
+        return;
+      }
+
       const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(null);
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Google sign-in window was closed before completing. Please tap "Continue with Google" again.');
+      } else if (code === 'auth/cancelled-popup-request') {
+        setAuthError('Previous sign-in request was cancelled. Please tap "Continue with Google" once and wait.');
       } else if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setAuthError(
@@ -89,9 +126,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAuthError(err?.message || 'Google sign-in failed. Please try again.');
       }
     } finally {
+      signingInRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [applySignedInUser]);
 
   const signOut = useCallback(async () => {
     setAuthError(null);

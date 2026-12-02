@@ -7,6 +7,10 @@ import {
 } from 'firebase/firestore';
 import {
   getAuth,
+  initializeAuth,
+  browserLocalPersistence,
+  indexedDBLocalPersistence,
+  browserPopupRedirectResolver,
   Auth,
   GoogleAuthProvider,
   signInWithPopup,
@@ -35,7 +39,14 @@ try {
   firestoreDb = firebaseConfig.firestoreDatabaseId
     ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
     : getFirestore(app);
-  firebaseAuth = getAuth(app);
+  try {
+    firebaseAuth = initializeAuth(app, {
+      persistence: [browserLocalPersistence, indexedDBLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver
+    });
+  } catch {
+    firebaseAuth = getAuth(app);
+  }
 } catch (error) {
   console.warn('Firebase initialization notice (running in safe offline mode):', error);
 }
