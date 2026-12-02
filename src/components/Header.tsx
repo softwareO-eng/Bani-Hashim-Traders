@@ -7,6 +7,7 @@ import {
   Globe, Wifi, WifiOff, Shield, LogOut, 
   Store, ChevronDown, Check, BarChart3, Users, Package
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentUser: User;
@@ -104,6 +105,8 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Right Action Bar */}
         <div className="flex items-center gap-2 sm:gap-3">
           
+          <PWAInstallButton variant="header" />
+
           {/* Language Switcher Button (Instant Urdu / English toggle) */}
           <button
             onClick={toggleLanguage}
@@ -232,6 +235,8 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
 
                 <div className="border-t border-slate-100 my-1"></div>
+
+                <PWAInstallButton variant="menu" onAction={() => setShowUserMenu(false)} />
 
                 <button
                   onClick={() => {

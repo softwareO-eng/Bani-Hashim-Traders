@@ -2,6 +2,7 @@ import React from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { Store, Globe, ShieldCheck, Loader2, Lock } from 'lucide-react';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 export const LoginScreen: React.FC = () => {
   const { t, isRTL, language, toggleLanguage } = useLanguage();
@@ -100,6 +101,10 @@ export const LoginScreen: React.FC = () => {
             </>
           )}
         </button>
+
+        <div className="mt-3">
+          <PWAInstallButton variant="card" />
+        </div>
 
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
           <Lock className="w-3.5 h-3.5" />

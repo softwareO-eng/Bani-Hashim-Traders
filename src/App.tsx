@@ -5,6 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { storage } from './services/storage';
 import { User } from './types';
 import { Header } from './components/Header';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { LoginScreen } from './screens/LoginScreen';
 import { PosScreen } from './screens/PosScreen';
 import { InvoicesScreen } from './screens/InvoicesScreen';
@@ -180,6 +181,7 @@ export default function App() {
       <ErrorBoundary>
         <FirebaseProvider>
           <MainApp />
+          <OfflineIndicator />
         </FirebaseProvider>
       </ErrorBoundary>
     </LanguageProvider>
