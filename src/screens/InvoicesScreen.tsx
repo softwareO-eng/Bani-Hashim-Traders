@@ -25,6 +25,7 @@ export const InvoicesScreen: React.FC = () => {
 
   useEffect(() => {
     loadInvoices();
+    return storage.subscribeLocal(loadInvoices);
   }, []);
 
   const filteredInvoices = useMemo(() => {

@@ -31,6 +31,10 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({ currentUser }) => 
 
   const reloadData = () => setRefreshKey(prev => prev + 1);
 
+  useEffect(() => {
+    return storage.subscribeLocal(reloadData);
+  }, []);
+
   // Compute full Profit & Loss metrics for chosen timeframe
   const plData = useMemo(() => {
     return storage.getProfitLoss(timeframe);

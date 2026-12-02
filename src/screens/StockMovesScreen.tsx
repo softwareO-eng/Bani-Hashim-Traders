@@ -23,6 +23,7 @@ export const StockMovesScreen: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    return storage.subscribeLocal(loadData);
   }, []);
 
   const filteredMoves = useMemo(() => {

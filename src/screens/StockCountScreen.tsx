@@ -21,6 +21,7 @@ export const StockCountScreen: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    return storage.subscribeLocal(loadData);
   }, []);
 
   const selectedVariant = variants.find(v => v.id === selectedVariantId);

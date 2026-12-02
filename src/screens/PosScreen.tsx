@@ -65,6 +65,7 @@ export const PosScreen: React.FC = () => {
 
   useEffect(() => {
     refreshData();
+    return storage.subscribeLocal(refreshData);
   }, []);
 
   const selectedCustomer = useMemo(() => {

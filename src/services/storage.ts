@@ -303,15 +303,9 @@ class StorageService {
     this.notifyLocal();
 
     this.workspaceReadyPromise = this.ensureShopWorkspace(firebaseUser);
-    this.workspaceReadyPromise
-      .then(() => {
-        if (this.activeUid === firebaseUser.uid) {
-          return this.syncFromFirebase();
-        }
-      })
-      .catch(err => {
-        console.warn('Background workspace sync notice:', err);
-      });
+    this.workspaceReadyPromise.catch(err => {
+      console.warn('Background workspace sync notice:', err);
+    });
   }
 
   public async setAuthenticatedUser(firebaseUser: FirebaseUser): Promise<void> {
@@ -328,67 +322,73 @@ class StorageService {
 
   private async ensureShopWorkspace(firebaseUser: FirebaseUser): Promise<void> {
     if (!db) return;
+    const activeDb = db;
     const uid = firebaseUser.uid;
     const userPath = `users/${uid}`;
     const shopPath = `shops/${uid}`;
 
-    try {
-      const userRef = doc(db, 'users', uid);
-      const userSnap = await getDoc(userRef);
-      if (!userSnap.exists()) {
-        await setDoc(userRef, {
-          uid,
-          displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
-          email: this.clampStr(firebaseUser.email || '', 200),
-          photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
-          role: 'owner',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-      } else {
-        await setDoc(
-          userRef,
-          {
-            displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
-            email: this.clampStr(firebaseUser.email || '', 200),
-            photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
-            updatedAt: serverTimestamp()
-          },
-          { merge: true }
-        );
-      }
-    } catch (e) {
-      if (isOfflineFirestoreError(e)) {
-        console.warn('Offline user profile sync deferred:', e);
-      } else {
-        handleFirestoreError(e, OperationType.WRITE, userPath);
-      }
-    }
-
-    try {
-      const shopRef = doc(db, 'shops', uid);
-      const shopSnap = await getDoc(shopRef);
-      if (!shopSnap.exists()) {
-        await setDoc(shopRef, {
-          ownerId: uid,
-          email: this.clampStr(firebaseUser.email || '', 200),
-          shopName: this.clampStr(this.db.settings.shop_name_en || 'My Mobile Shop', 150),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-      }
-    } catch (e) {
-      if (isOfflineFirestoreError(e)) {
-        console.warn('Offline shop workspace setup deferred:', e);
-      } else {
-        handleFirestoreError(e, OperationType.WRITE, shopPath);
-      }
-    }
+    await Promise.all([
+      (async () => {
+        try {
+          const userRef = doc(activeDb, 'users', uid);
+          const userSnap = await getDoc(userRef);
+          if (!userSnap.exists()) {
+            await setDoc(userRef, {
+              uid,
+              displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
+              email: this.clampStr(firebaseUser.email || '', 200),
+              photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
+              role: 'owner',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          } else {
+            await setDoc(
+              userRef,
+              {
+                displayName: this.clampStr(firebaseUser.displayName || 'Shop Owner', 150),
+                email: this.clampStr(firebaseUser.email || '', 200),
+                photoURL: this.clampStr(firebaseUser.photoURL || '', 500),
+                updatedAt: serverTimestamp()
+              },
+              { merge: true }
+            );
+          }
+        } catch (e) {
+          if (isOfflineFirestoreError(e)) {
+            console.warn('Offline user profile sync deferred:', e);
+          } else {
+            handleFirestoreError(e, OperationType.WRITE, userPath);
+          }
+        }
+      })(),
+      (async () => {
+        try {
+          const shopRef = doc(activeDb, 'shops', uid);
+          const shopSnap = await getDoc(shopRef);
+          if (!shopSnap.exists()) {
+            await setDoc(shopRef, {
+              ownerId: uid,
+              email: this.clampStr(firebaseUser.email || '', 200),
+              shopName: this.clampStr(this.db.settings.shop_name_en || 'My Mobile Shop', 150),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          }
+        } catch (e) {
+          if (isOfflineFirestoreError(e)) {
+            console.warn('Offline shop workspace setup deferred:', e);
+          } else {
+            handleFirestoreError(e, OperationType.WRITE, shopPath);
+          }
+        }
+      })()
+    ]);
 
     // Check if settings/config exists; if not, perform one-time migration for admin or seed initial settings
     const configPath = `shops/${uid}/settings/config`;
     try {
-      const configRef = doc(db, 'shops', uid, 'settings', 'config');
+      const configRef = doc(activeDb, 'shops', uid, 'settings', 'config');
       const configSnap = await getDoc(configRef);
       if (!configSnap.exists()) {
         const isAdminUser =
@@ -507,6 +507,15 @@ class StorageService {
     } catch (e) {
       console.error('Storage persist note', e);
     }
+    this.notifyLocal();
+  }
+
+  private sortByDateDesc<T>(items: T[], getDate: (item: T) => string | undefined): T[] {
+    return [...items].sort((a, b) => {
+      const ta = getDate(a) ? new Date(getDate(a)!).getTime() : 0;
+      const tb = getDate(b) ? new Date(getDate(b)!).getTime() : 0;
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
   }
 
   // --- Firebase Background Sync (Scoped to /shops/{uid}) ---
@@ -661,7 +670,7 @@ class StorageService {
           if (cancelled || this.activeUid !== uid) return;
           if (snapshot.exists()) {
             const remote = this.normalizeSettings(snapshot.data() as Partial<ShopSettings>);
-            this.db.settings = { ...this.db.settings, ...remote };
+            this.db.settings = { ...INITIAL_SETTINGS, ...remote };
             this.persist();
             onDataUpdate();
           }
@@ -716,7 +725,10 @@ class StorageService {
   }
 
   public getProducts(): Product[] {
-    return this.db.products.filter(p => p.is_active !== false);
+    return this.sortByDateDesc(
+      this.db.products.filter(p => p.is_active !== false),
+      p => p.created_at
+    );
   }
 
   public getVariants(): ProductVariant[] {
@@ -887,7 +899,7 @@ class StorageService {
 
   // --- Stock Movements ---
   public getStockMoves(): StockMove[] {
-    return [...this.db.stockMoves].reverse();
+    return this.sortByDateDesc(this.db.stockMoves, m => m.created_at);
   }
 
   public createStockMove(params: {
@@ -949,7 +961,7 @@ class StorageService {
 
   // --- Customers & Udhaar ---
   public getCustomers(): Customer[] {
-    return this.db.customers;
+    return this.sortByDateDesc(this.db.customers, c => c.created_at);
   }
 
   public getCustomerById(id: string): Customer | undefined {
@@ -1011,7 +1023,7 @@ class StorageService {
 
   // --- Invoices & POS Sales ---
   public getInvoices(): Invoice[] {
-    return [...this.db.invoices].reverse();
+    return this.sortByDateDesc(this.db.invoices, i => i.date);
   }
 
   public getInvoiceById(id: string): Invoice | undefined {
@@ -1198,7 +1210,7 @@ class StorageService {
     const list = customerId 
       ? this.db.payments.filter(p => p.customer_id === customerId)
       : this.db.payments;
-    return [...list].reverse();
+    return this.sortByDateDesc(list, p => p.date);
   }
 
   public deletePayment(paymentId: string) {
@@ -1218,7 +1230,7 @@ class StorageService {
   // --- Expenses Management ---
   public getExpenses(): Expense[] {
     if (!this.db.expenses) this.db.expenses = [];
-    return [...this.db.expenses].reverse();
+    return this.sortByDateDesc(this.db.expenses, e => e.date);
   }
 
   public addExpense(params: {

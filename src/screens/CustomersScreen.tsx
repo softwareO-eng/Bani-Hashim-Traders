@@ -36,6 +36,7 @@ export const CustomersScreen: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    return storage.subscribeLocal(loadData);
   }, []);
 
   const totalUdhaar = useMemo(() => {

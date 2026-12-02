@@ -57,6 +57,7 @@ export const ProductsScreen: React.FC<ProductsScreenProps> = ({ currentUser }) =
 
   useEffect(() => {
     loadData();
+    return storage.subscribeLocal(loadData);
   }, []);
 
   const filteredVariants = useMemo(() => {
